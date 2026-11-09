@@ -34,12 +34,6 @@ pub struct VolatileBlockIndex {
 }
 
 impl VolatileBlockIndex {
-    pub fn forward_reader(&self, needle: &[u8], seqno: SeqNo) -> Iter {
-        let mut iter = Iter::new(self);
-        iter.seek_lower(needle, seqno);
-        iter
-    }
-
     pub fn iter(&self) -> Iter {
         Iter::new(self)
     }

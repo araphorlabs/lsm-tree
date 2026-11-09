@@ -46,7 +46,7 @@ use iter::Iter;
 use std::{
     borrow::Cow,
     fs::File,
-    ops::{Bound, RangeBounds},
+    ops::{Bound, ControlFlow, RangeBounds},
     path::PathBuf,
     sync::Arc,
 };
@@ -315,28 +315,61 @@ impl Table {
     // TODO: we would need to return something like ValueType + Value
     // TODO: so the caller can decide whether to return the value or not
     fn point_read(&self, key: &[u8], seqno: SeqNo) -> crate::Result<Option<InternalValue>> {
-        let Some(iter) = self.block_index.forward_reader(key, seqno) else {
-            return Ok(None);
+        let result = match self.block_index.as_ref() {
+            BlockIndexImpl::Full(index) => self.read_index(index.inner(), key, seqno)?,
+            BlockIndexImpl::VolatileFull(index) => {
+                let block = self.load_block(&index.handle, BlockType::Index, index.compression)?;
+                self.read_index(&IndexBlock::new(block), key, seqno)?
+            }
+            BlockIndexImpl::TwoLevel(index) => {
+                let mut iter = index.top_level_index.iter();
+                if !iter.seek(key, seqno) {
+                    return Ok(None);
+                }
+                for handle in iter {
+                    let handle = handle.materialize(index.top_level_index.as_slice());
+                    let block =
+                        self.load_block(handle.as_ref(), BlockType::Index, index.compression)?;
+                    if let ControlFlow::Break(item) =
+                        self.read_index(&IndexBlock::new(block), key, seqno)?
+                    {
+                        return Ok(item);
+                    }
+                }
+                return Ok(None);
+            }
         };
+        Ok(result.break_value().flatten())
+    }
+
+    fn read_index(
+        &self,
+        index: &IndexBlock,
+        key: &[u8],
+        seqno: SeqNo,
+    ) -> crate::Result<ControlFlow<Option<InternalValue>>> {
+        let mut iter = index.iter();
+        if !iter.seek(key, seqno) {
+            return Ok(ControlFlow::Break(None));
+        }
 
         for block_handle in iter {
-            let block_handle = block_handle?;
-
+            let block_handle = block_handle.materialize(index.as_slice());
             let block = self.load_data_block(block_handle.as_ref())?;
 
             if let Some(mut item) = block.point_read(key, seqno) {
                 item.key.seqno += self.global_seqno();
-                return Ok(Some(item));
+                return Ok(ControlFlow::Break(Some(item)));
             }
 
             // NOTE: If the last block key is higher than ours,
             // our key cannot be in the next block
             if block_handle.end_key() > &key {
-                return Ok(None);
+                return Ok(ControlFlow::Break(None));
             }
         }
 
-        Ok(None)
+        Ok(ControlFlow::Continue(()))
     }
 
     /// Creates a scanner over the `Table`.

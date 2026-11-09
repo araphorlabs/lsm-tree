@@ -15,7 +15,6 @@ use super::KeyedBlockHandle;
 use crate::SeqNo;
 
 pub trait BlockIndex {
-    fn forward_reader(&self, needle: &[u8], seqno: SeqNo) -> Option<BlockIndexIterImpl>;
     fn iter(&self) -> BlockIndexIterImpl;
 }
 
@@ -95,32 +94,6 @@ pub enum BlockIndexImpl {
 }
 
 impl BlockIndex for BlockIndexImpl {
-    fn forward_reader(&self, needle: &[u8], seqno: SeqNo) -> Option<BlockIndexIterImpl> {
-        match self {
-            Self::Full(index) => index
-                .forward_reader(needle, seqno)
-                .map(BlockIndexIterImpl::Full),
-            Self::VolatileFull(index) => {
-                let mut it = index.iter();
-
-                if it.seek_lower(needle, seqno) {
-                    Some(BlockIndexIterImpl::Volatile(it))
-                } else {
-                    None
-                }
-            }
-            Self::TwoLevel(index) => {
-                let mut it = index.iter();
-
-                if it.seek_lower(needle, seqno) {
-                    Some(BlockIndexIterImpl::TwoLevel(it))
-                } else {
-                    None
-                }
-            }
-        }
-    }
-
     fn iter(&self) -> BlockIndexIterImpl {
         match self {
             Self::Full(index) => BlockIndexIterImpl::Full(index.iter()),

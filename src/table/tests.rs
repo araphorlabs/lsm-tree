@@ -481,12 +481,16 @@ fn table_point_read_mvcc_block_boundary() -> crate::Result<()> {
         crate::InternalValue::from_components(b"a", b"3", 3, crate::ValueType::Value),
         crate::InternalValue::from_components(b"a", b"2", 2, crate::ValueType::Value),
         crate::InternalValue::from_components(b"a", b"1", 1, crate::ValueType::Value),
+        crate::InternalValue::from_components(b"b", [], 5, crate::ValueType::Value),
+        crate::InternalValue::new_tombstone(b"b", 4),
+        crate::InternalValue::new_weak_tombstone(b"b", 3),
+        crate::InternalValue::from_components(b"b", b"2", 2, crate::ValueType::Value),
     ];
 
     test_with_table(
         &items,
         |table| {
-            assert_eq!(2, table.metadata.data_block_count);
+            assert_eq!(3, table.metadata.data_block_count);
 
             let key_hash = BloomBuilder::get_hash(b"a");
 
@@ -498,6 +502,24 @@ fn table_point_read_mvcc_block_boundary() -> crate::Result<()> {
             assert_eq!(b"3", &*table.get(b"a", 4, key_hash)?.unwrap().value);
             assert_eq!(b"2", &*table.get(b"a", 3, key_hash)?.unwrap().value);
             assert_eq!(b"1", &*table.get(b"a", 2, key_hash)?.unwrap().value);
+            assert!(table.get(b"a", 1, key_hash)?.is_none());
+            assert!(table.get(b"a", 0, key_hash)?.is_none());
+
+            let key_hash = BloomBuilder::get_hash(b"b");
+            assert!(table.get(b"b", 6, key_hash)?.unwrap().value.is_empty());
+            assert_eq!(
+                table.get(b"b", 5, key_hash)?.unwrap().key.value_type,
+                crate::ValueType::Tombstone
+            );
+            assert_eq!(
+                table.get(b"b", 4, key_hash)?.unwrap().key.value_type,
+                crate::ValueType::WeakTombstone
+            );
+            assert_eq!(b"2", &*table.get(b"b", 3, key_hash)?.unwrap().value);
+            assert!(table.get(b"b", 2, key_hash)?.is_none());
+            assert!(table
+                .get(b"z", SeqNo::MAX, BloomBuilder::get_hash(b"z"))?
+                .is_none());
 
             Ok(())
         },

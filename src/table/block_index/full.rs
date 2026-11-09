@@ -20,15 +20,6 @@ impl FullBlockIndex {
         &self.0
     }
 
-    pub fn forward_reader(&self, needle: &[u8], seqno: SeqNo) -> Option<Iter> {
-        let mut it = self.iter();
-        if it.seek_lower(needle, seqno) {
-            Some(it)
-        } else {
-            None
-        }
-    }
-
     pub fn iter(&self) -> Iter {
         Iter(OwnedIndexBlockIter::new(self.0.clone(), IndexBlock::iter))
     }
