@@ -172,6 +172,7 @@ impl Encodable<BlockOffset> for KeyedBlockHandle {
 }
 
 impl Decodable<IndexBlockParsedItem> for KeyedBlockHandle {
+    #[inline]
     fn parse_full(reader: &mut Cursor<&[u8]>, offset: usize) -> Option<IndexBlockParsedItem> {
         let marker = unwrap!(reader.read_u8());
 
@@ -205,6 +206,7 @@ impl Decodable<IndexBlockParsedItem> for KeyedBlockHandle {
         })
     }
 
+    #[inline]
     fn parse_restart_key<'a>(
         reader: &mut Cursor<&[u8]>,
         offset: usize,

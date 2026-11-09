@@ -24,6 +24,7 @@ use std::io::Seek;
 use varint_rs::{VarintReader, VarintWriter};
 
 impl Decodable<DataBlockParsedItem> for InternalValue {
+    #[inline]
     fn parse_restart_key<'a>(
         reader: &mut Cursor<&[u8]>,
         offset: usize,
@@ -55,6 +56,7 @@ impl Decodable<DataBlockParsedItem> for InternalValue {
         key.map(|k| (k, seqno))
     }
 
+    #[inline]
     fn parse_full(reader: &mut Cursor<&[u8]>, offset: usize) -> Option<DataBlockParsedItem> {
         let value_type = unwrap!(reader.read_u8());
         if value_type == TRAILER_START_MARKER {
@@ -117,6 +119,7 @@ impl Decodable<DataBlockParsedItem> for InternalValue {
         })
     }
 
+    #[inline]
     fn parse_truncated(
         reader: &mut Cursor<&[u8]>,
         offset: usize,
