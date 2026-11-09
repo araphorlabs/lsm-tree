@@ -10,6 +10,17 @@ use std::{
 pub struct Retention(RwLock<Arc<[(SeqNo, SeqNo)]>>);
 
 impl Retention {
+    /// Returns whether the protected cuts contain this entire inclusive interval.
+    #[must_use]
+    pub fn covers(&self, first: SeqNo, last: SeqNo) -> bool {
+        let ranges = self.snapshot();
+        let index = ranges.partition_point(|range| range.1 < first);
+        first <= last
+            && ranges
+                .get(index)
+                .is_some_and(|range| range.0 <= first && last <= range.1)
+    }
+
     /// Replaces the protected cuts. The caller must admit only available history.
     ///
     /// # Panics
@@ -78,7 +89,12 @@ mod tests {
             (Included(30), Included(20)),
         ]);
         assert_eq!(retention.snapshot().as_ref(), &[(1, 2), (5, 12)]);
+        assert!(retention.covers(5, 12));
+        assert!(retention.covers(2, 2));
+        assert!(!retention.covers(2, 5));
+        assert!(!retention.covers(6, 5));
         retention.replace([..]);
         assert_eq!(retention.snapshot().as_ref(), &[(0, SeqNo::MAX)]);
+        assert!(retention.covers(0, SeqNo::MAX));
     }
 }
