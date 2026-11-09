@@ -1,9 +1,9 @@
 use crate::{
     range::{IterState, TreeIter},
     version::{SuperVersion, Version},
-    AnyTree, InternalValue, SeqNo, Tree, UserKey, UserValue,
+    AnyTree, InternalValue, Memtable, SeqNo, Tree, UserKey, UserValue,
 };
-use std::ops::RangeBounds;
+use std::{ops::RangeBounds, sync::Arc};
 
 /// One stored value or deletion. An absent record is a missing key.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -69,11 +69,26 @@ pub struct ReadView {
     tree: AnyTree,
     version: SuperVersion,
     cut: SeqNo,
+    ephemeral: Option<(Arc<Memtable>, SeqNo)>,
 }
 
 impl ReadView {
     pub(crate) fn new(tree: AnyTree, version: SuperVersion, cut: SeqNo) -> Self {
-        Self { tree, version, cut }
+        Self {
+            tree,
+            version,
+            cut,
+            ephemeral: None,
+        }
+    }
+
+    /// Adds a native transaction overlay at its captured local visibility cut.
+    /// The base view keeps its original cut and structure.
+    /// Overlay sequence numbers must sort after all base sequence numbers.
+    #[must_use]
+    pub fn with_overlay(mut self, memtable: Arc<Memtable>, cut: SeqNo) -> Self {
+        self.ephemeral = Some((memtable, cut));
+        self
     }
 
     /// Returns the exclusive value visibility cut.
@@ -87,6 +102,11 @@ impl ReadView {
     /// # Errors
     /// Returns an error if the index or blob read fails.
     pub fn get(&self, key: impl AsRef<[u8]>) -> crate::Result<Option<Record>> {
+        if let Some((memtable, cut)) = &self.ephemeral {
+            if let Some(entry) = memtable.get(key.as_ref(), *cut) {
+                return Record::resolve(&self.tree, &self.version.version, entry).map(Some);
+            }
+        }
         Tree::read_entry_from_version(&self.version, key.as_ref(), self.cut)?
             .map(|entry| Record::resolve(&self.tree, &self.version.version, entry))
             .transpose()
@@ -104,7 +124,7 @@ impl ReadView {
         }
         let state = IterState {
             version: self.version.clone(),
-            ephemeral: None,
+            ephemeral: self.ephemeral.clone(),
         };
         let tree = self.tree.clone();
         let version = self.version.version.clone();

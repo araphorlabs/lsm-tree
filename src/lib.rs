@@ -93,7 +93,8 @@ pub mod descriptor_table;
 #[doc(hidden)]
 pub mod file_accessor;
 
-mod double_ended_peekable;
+#[doc(hidden)]
+pub mod double_ended_peekable;
 mod error;
 
 #[doc(hidden)]

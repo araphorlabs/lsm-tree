@@ -163,3 +163,71 @@ fn pinned_records_keep_deletion_and_blob_state() -> lsm_tree::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn overlay_cut_stays_with_each_read() -> lsm_tree::Result<()> {
+    use lsm_tree::{InternalValue, Memtable, ValueType};
+    let dir = lsm_tree::get_tmp_folder();
+    let sequence = SequenceNumberCounter::default();
+    let tree = Config::new(&dir, sequence.clone(), SequenceNumberCounter::default())
+        .retain_versions(Arc::new(Retention::default()))
+        .open()?;
+    tree.insert("a", "base", sequence.next());
+    tree.insert("b", "base", sequence.next());
+    let base = tree.read_view(sequence.get());
+    let writes = Arc::new(Memtable::new(0));
+    let local = 0x8000_0000_0000_0000;
+    writes.insert(InternalValue::from_components(
+        "a",
+        "first",
+        local,
+        ValueType::Value,
+    ));
+    writes.insert(InternalValue::new_tombstone("b", local + 1));
+    let first = base.clone().with_overlay(writes.clone(), local + 2);
+    let mut held = first.iter();
+    writes.insert(InternalValue::from_components(
+        "a",
+        "later",
+        local + 2,
+        ValueType::Value,
+    ));
+    writes.insert(InternalValue::from_components(
+        "b",
+        "",
+        local + 3,
+        ValueType::Value,
+    ));
+    let later = base.clone().with_overlay(writes.clone(), local + 4);
+    assert_eq!(
+        first.get("a")?.and_then(|entry| entry.value).as_deref(),
+        Some(b"first".as_slice())
+    );
+    assert!(first.get("b")?.is_some_and(|entry| entry.value.is_none()));
+    assert_eq!(
+        later.get("a")?.and_then(|entry| entry.value).as_deref(),
+        Some(b"later".as_slice())
+    );
+    assert_eq!(
+        later.get("b")?.and_then(|entry| entry.value).as_deref(),
+        Some(b"".as_slice())
+    );
+    assert_eq!(
+        base.get("a")?.and_then(|entry| entry.value).as_deref(),
+        Some(b"base".as_slice())
+    );
+    drop(first);
+    drop(later);
+    drop(base);
+    drop(writes);
+    drop(tree);
+    let deleted = held.next_back().expect("record")?;
+    assert_eq!(deleted.key().as_ref(), b"b");
+    assert!(deleted.is_deleted());
+    assert_eq!(
+        held.next().expect("record")?.into_inner()?.value.as_deref(),
+        Some(b"first".as_slice())
+    );
+    assert!(held.next().is_none());
+    Ok(())
+}
