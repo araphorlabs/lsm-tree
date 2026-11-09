@@ -1,7 +1,7 @@
 use crate::{
     range::{IterState, TreeIter},
     version::{SuperVersion, Version},
-    AnyTree, InternalValue, Memtable, SeqNo, Tree, UserKey, UserValue,
+    AnyTree, BlobTree, InternalValue, Memtable, SeqNo, Tree, UserKey, UserValue,
 };
 use std::{ops::RangeBounds, sync::Arc};
 
@@ -33,10 +33,9 @@ impl Record {
     }
 }
 
-/// A lazy record that keeps its tree and captured disk version alive.
+/// A lazy record. Blob records retain their tree and captured disk version.
 pub struct RecordGuard {
-    tree: AnyTree,
-    version: Version,
+    blob: Option<(BlobTree, Version)>,
     entry: InternalValue,
 }
 
@@ -58,7 +57,13 @@ impl RecordGuard {
     /// # Errors
     /// Returns an error if a blob read fails.
     pub fn into_inner(self) -> crate::Result<Record> {
-        Record::resolve(&self.tree, &self.version, self.entry)
+        match self.blob {
+            Some((tree, version)) => Record::resolve(&AnyTree::Blob(tree), &version, self.entry),
+            None => Ok(Record {
+                value: (!self.entry.is_tombstone()).then_some(self.entry.value),
+                key: self.entry.key.user_key,
+            }),
+        }
     }
 }
 
@@ -126,13 +131,14 @@ impl ReadView {
             version: self.version.clone(),
             ephemeral: self.ephemeral.clone(),
         };
-        let tree = self.tree.clone();
-        let version = self.version.version.clone();
+        let blob = match &self.tree {
+            AnyTree::Standard(_) => None,
+            AnyTree::Blob(tree) => Some((tree.clone(), self.version.version.clone())),
+        };
         Box::new(
             TreeIter::create_records(state, bounds, self.cut).map(move |entry| {
                 entry.map(|entry| RecordGuard {
-                    tree: tree.clone(),
-                    version: version.clone(),
+                    blob: blob.clone(),
                     entry,
                 })
             }),
