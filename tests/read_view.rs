@@ -1,5 +1,6 @@
 use lsm_tree::{
-    AbstractTree, Config, KvSeparationOptions, Record, Retention, SequenceNumberCounter, Slice,
+    AbstractTree, Config, Guard, KvSeparationOptions, Record, Retention, SequenceNumberCounter,
+    Slice,
 };
 use std::{
     ops::Bound::{Excluded, Included},
@@ -160,6 +161,100 @@ fn pinned_records_keep_deletion_and_blob_state() -> lsm_tree::Result<()> {
                 .and_then(|record| record.value),
             Some(new)
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn active_records_keep_mvcc_visibility() -> lsm_tree::Result<()> {
+    for blob in [false, true] {
+        let dir = lsm_tree::get_tmp_folder();
+        let sequence = SequenceNumberCounter::default();
+        let tree = Config::new(&dir, sequence.clone(), SequenceNumberCounter::default())
+            .with_kv_separation(blob.then(KvSeparationOptions::default))
+            .open()?;
+        for (key, value) in [("a", "old"), ("b", ""), ("c", "last")] {
+            tree.insert(key, value, sequence.next());
+        }
+        let first = sequence.get();
+        tree.insert("a", "new", sequence.next());
+        tree.remove("b", sequence.next());
+        tree.remove_weak("c", sequence.next());
+        tree.insert("d", "end", sequence.next());
+        for (cut, values) in [
+            (
+                first,
+                vec![("a", Some("old")), ("b", Some("")), ("c", Some("last"))],
+            ),
+            (
+                sequence.get(),
+                vec![
+                    ("a", Some("new")),
+                    ("b", None),
+                    ("c", None),
+                    ("d", Some("end")),
+                ],
+            ),
+        ] {
+            let expected: Vec<_> = values
+                .into_iter()
+                .map(|(key, value)| Record {
+                    key: key.into(),
+                    value: value.map(Into::into),
+                })
+                .collect();
+            let view = tree.read_view(cut);
+            let forward = view
+                .iter()
+                .map(|record| record?.into_inner())
+                .collect::<lsm_tree::Result<Vec<_>>>()?;
+            assert_eq!(forward, expected);
+            let reverse = view
+                .iter()
+                .rev()
+                .map(|record| record?.into_inner())
+                .collect::<lsm_tree::Result<Vec<_>>>()?;
+            assert_eq!(reverse, expected.iter().rev().cloned().collect::<Vec<_>>());
+            let mut mixed = view.iter();
+            let mut remaining = std::collections::VecDeque::from(expected.clone());
+            while !remaining.is_empty() {
+                assert_eq!(
+                    mixed
+                        .next()
+                        .transpose()?
+                        .map(|record| record.into_inner())
+                        .transpose()?,
+                    remaining.pop_front()
+                );
+                assert_eq!(
+                    mixed
+                        .next_back()
+                        .transpose()?
+                        .map(|record| record.into_inner())
+                        .transpose()?,
+                    remaining.pop_back()
+                );
+            }
+            assert!(mixed.next().is_none());
+            assert!(mixed.next_back().is_none());
+            let values = tree
+                .iter(cut, None)
+                .map(|record| {
+                    let (key, value) = record.into_inner()?;
+                    Ok(Record {
+                        key,
+                        value: Some(value),
+                    })
+                })
+                .collect::<lsm_tree::Result<Vec<_>>>()?;
+            assert_eq!(
+                values,
+                expected
+                    .into_iter()
+                    .filter(|record| record.value.is_some())
+                    .collect::<Vec<_>>()
+            );
+        }
     }
     Ok(())
 }

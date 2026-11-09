@@ -241,13 +241,17 @@ impl TreeIter {
                 iters.push(iter);
             }
 
-            let merged = Merger::new(iters);
-            let iter = MvccStream::new(merged);
-
-            Box::new(iter.filter(move |x| match x {
+            let visible = move |x: &crate::Result<InternalValue>| match x {
                 Ok(value) => deletions || !value.key.is_tombstone(),
                 Err(_) => true,
-            }))
+            };
+            if iters.len() == 1 {
+                // The active memtable is the only source and cannot return I/O errors.
+                #[expect(clippy::expect_used, reason = "one iterator remains")]
+                let iter = iters.pop().expect("one iterator");
+                return Box::new(MvccStream::new(iter).filter(visible)) as BoxedMerge<'_>;
+            }
+            Box::new(MvccStream::new(Merger::new(iters)).filter(visible))
         })
     }
 }
