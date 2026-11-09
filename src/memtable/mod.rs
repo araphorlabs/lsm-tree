@@ -8,7 +8,7 @@ use crate::{
     ValueType,
 };
 use crossbeam_skiplist::SkipMap;
-use std::ops::RangeBounds;
+use std::ops::{Bound, RangeBounds};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
 pub use crate::tree::inner::MemtableId;
@@ -86,9 +86,7 @@ impl Memtable {
         })
     }
 
-    /// Returns the item by key if it exists.
-    ///
-    /// The item with the highest seqno will be returned, if `seqno` is None.
+    /// Returns the newest entry below the exclusive sequence cut.
     #[doc(hidden)]
     pub fn get(&self, key: &[u8], seqno: SeqNo) -> Option<InternalValue> {
         if seqno == 0 {
@@ -113,15 +111,13 @@ impl Memtable {
         //
         let lower_bound = InternalKey::new(key, seqno - 1, ValueType::Value);
 
-        let mut iter = self
-            .items
-            .range(lower_bound..)
-            .take_while(|entry| &*entry.key().user_key == key);
-
-        iter.next().map(|entry| InternalValue {
-            key: entry.key().clone(),
-            value: entry.value().clone(),
-        })
+        self.items
+            .lower_bound(Bound::Included(&lower_bound))
+            .filter(|entry| &*entry.key().user_key == key)
+            .map(|entry| InternalValue {
+                key: entry.key().clone(),
+                value: entry.value().clone(),
+            })
     }
 
     /// Gets approximate size of memtable in bytes.
@@ -227,6 +223,29 @@ mod tests {
 
         let item = memtable.get(b"hello-key-999991", 2);
         assert_eq!((*b"hello-value-999991-2"), &*item.unwrap().value);
+        assert!(memtable.get(b"hello-key-999991", 0).is_none());
+        memtable.insert(InternalValue::new_tombstone(*b"hello-key-999991", 2));
+        assert!(memtable.get(b"hello-key-999991", 3).unwrap().is_tombstone());
+        memtable.insert(InternalValue::new_weak_tombstone(*b"hello-key-999991", 3));
+        assert_eq!(
+            memtable.get(b"hello-key-999991", 4).unwrap().key.value_type,
+            ValueType::WeakTombstone
+        );
+        memtable.insert(InternalValue::from_components(
+            *b"hello-key-999991",
+            [],
+            4,
+            ValueType::Value,
+        ));
+        assert!(memtable
+            .get(b"hello-key-999991", 5)
+            .unwrap()
+            .value
+            .is_empty());
+        assert_eq!(
+            memtable.get(b"hello-key-999991", 2).unwrap().value.as_ref(),
+            b"hello-value-999991-2"
+        );
     }
 
     #[test]
