@@ -124,6 +124,8 @@ mod path;
 
 #[doc(hidden)]
 pub mod range;
+mod retention;
+pub use retention::Retention;
 
 #[doc(hidden)]
 pub mod table;

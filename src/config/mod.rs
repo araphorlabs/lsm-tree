@@ -160,6 +160,8 @@ impl KvSeparationOptions {
 
 /// Tree configuration builder
 pub struct Config {
+    /// Retained visibility cuts. The owner restores them before maintenance.
+    pub retention: Option<Arc<crate::Retention>>,
     /// Folder path
     #[doc(hidden)]
     pub path: PathBuf,
@@ -244,6 +246,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            retention: None,
             path: absolute_path(Path::new(DEFAULT_FILE_FOLDER)),
             descriptor_table: Some(Arc::new(DescriptorTable::new(256))),
             seqno: SequenceNumberCounter::default(),
@@ -299,6 +302,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Preserves per-tree value history and deletion records through native compaction.
+    #[must_use]
+    pub fn retain_versions(mut self, retention: Arc<crate::Retention>) -> Self {
+        self.retention = Some(retention);
+        self
+    }
+
     /// Initializes a new config
     pub fn new<P: AsRef<Path>>(
         path: P,

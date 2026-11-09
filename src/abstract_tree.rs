@@ -102,7 +102,10 @@ pub trait AbstractTree {
                 .map(|mt| mt.iter().map(Ok))
                 .collect::<Vec<_>>(),
         );
-        let stream = CompactionStream::new(merger, seqno_threshold);
+        let mut stream = CompactionStream::new(merger, seqno_threshold);
+        if let Some(retention) = &self.tree_config().retention {
+            stream = stream.retain_versions(retention);
+        }
 
         drop(version_history);
 

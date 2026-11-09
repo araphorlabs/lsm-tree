@@ -3,7 +3,7 @@
 // (found in the LICENSE-* files in the repository)
 
 use crate::{InternalValue, SeqNo, UserKey, UserValue, ValueType};
-use std::iter::Peekable;
+use std::{iter::Peekable, sync::Arc};
 
 type Item = crate::Result<InternalValue>;
 
@@ -62,6 +62,8 @@ pub struct CompactionStream<'a, I: Iterator<Item = Item>, F: StreamFilter = NoFi
     evict_tombstones: bool,
 
     zero_seqnos: bool,
+    retained: Option<Arc<[(SeqNo, SeqNo)]>>,
+    previous: Option<(UserKey, SeqNo)>,
 }
 
 impl<I: Iterator<Item = Item>> CompactionStream<'_, I, NoFilter> {
@@ -77,6 +79,8 @@ impl<I: Iterator<Item = Item>> CompactionStream<'_, I, NoFilter> {
             filter: NoFilter,
             evict_tombstones: false,
             zero_seqnos: false,
+            retained: None,
+            previous: None,
         }
     }
 }
@@ -91,11 +95,18 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> CompactionStream<'a, I,
             filter,
             evict_tombstones: self.evict_tombstones,
             zero_seqnos: self.zero_seqnos,
+            retained: self.retained,
+            previous: self.previous,
         }
     }
 
     pub fn evict_tombstones(mut self, b: bool) -> Self {
         self.evict_tombstones = b;
+        self
+    }
+
+    pub(crate) fn retain_versions(mut self, retention: &crate::Retention) -> Self {
+        self.retained = Some(retention.snapshot());
         self
     }
 
@@ -146,6 +157,27 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> Iterator for Compaction
         loop {
             let mut head = fail_iter!(self.inner.next()?);
 
+            if let Some(intervals) = &self.retained {
+                let newer = self
+                    .previous
+                    .as_ref()
+                    .filter(|(key, _)| *key == head.key.user_key)
+                    .map(|(_, sequence)| *sequence);
+                self.previous = Some((head.key.user_key.clone(), head.key.seqno));
+                let interval = intervals.partition_point(|&(_, hi)| hi <= head.key.seqno);
+                let keep = newer.is_none_or(|upper| {
+                    head.key.seqno < upper
+                        && (upper > self.gc_seqno_threshold
+                            || intervals.get(interval).is_some_and(|&(lo, _)| lo <= upper))
+                });
+                if !keep {
+                    if let Some(watcher) = &mut self.dropped_callback {
+                        watcher.on_dropped(&head);
+                    }
+                    continue;
+                }
+            }
+
             if !head.is_tombstone() {
                 match fail_iter!(self.filter.filter_item(&head)) {
                     StreamFilterVerdict::Keep => { /* Do nothing */ }
@@ -166,6 +198,10 @@ impl<'a, I: Iterator<Item = Item>, F: StreamFilter + 'a> Iterator for Compaction
                         continue;
                     }
                 }
+            }
+
+            if self.retained.is_some() {
+                return Some(Ok(head));
             }
 
             if let Some(peeked) = self.inner.peek() {
@@ -225,6 +261,139 @@ mod tests {
     use super::*;
     use crate::{value::InternalValue, ValueType};
     use test_log::test;
+
+    #[test]
+    fn retained_intervals_and_deletions() -> crate::Result<()> {
+        let retention = crate::Retention::default();
+        retention.replace([31..=31, 61..=81]);
+        let values = (1..=10).rev().map(|step| {
+            let sequence = step * 10;
+            Ok(InternalValue::from_components(
+                "key",
+                "value",
+                sequence,
+                if sequence % 20 == 0 {
+                    ValueType::Tombstone
+                } else {
+                    ValueType::Value
+                },
+            ))
+        });
+        let mut dropped = TrackCallback::default();
+        let kept = CompactionStream::new(values, SeqNo::MAX)
+            .retain_versions(&retention)
+            .evict_tombstones(true)
+            .with_drop_callback(&mut dropped)
+            .collect::<crate::Result<Vec<_>>>()?;
+        assert_eq!(
+            kept.iter().map(|entry| entry.key.seqno).collect::<Vec<_>>(),
+            [100, 80, 70, 60, 30]
+        );
+        assert_eq!(
+            dropped
+                .items
+                .iter()
+                .map(|entry| entry.key.seqno)
+                .collect::<Vec<_>>(),
+            [90, 50, 40, 20, 10]
+        );
+        assert!(kept
+            .iter()
+            .filter(|entry| entry.key.seqno % 20 == 0)
+            .all(InternalValue::is_tombstone));
+        Ok(())
+    }
+
+    #[test]
+    fn retained_mvcc_predecessors() -> crate::Result<()> {
+        let retention = crate::Retention::default();
+        for (watermark, expected) in [
+            (25, vec![30, 20]),
+            (19, vec![30, 20, 10]),
+            (SeqNo::MAX, vec![30]),
+        ] {
+            let values = [30, 20, 10].map(|sequence| {
+                Ok(InternalValue::from_components(
+                    "key",
+                    "value",
+                    sequence,
+                    ValueType::Value,
+                ))
+            });
+            let kept = CompactionStream::new(values.into_iter(), watermark)
+                .retain_versions(&retention)
+                .collect::<crate::Result<Vec<_>>>()?;
+            assert_eq!(
+                kept.iter().map(|entry| entry.key.seqno).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_partial_inputs() -> crate::Result<()> {
+        let retention = crate::Retention::default();
+        retention.replace([25..=25]);
+        for (input, expected) in [
+            (vec![30, 10], vec![30, 10]),
+            (vec![30, 20, 10], vec![30, 20]),
+        ] {
+            let values = input.into_iter().map(|sequence| {
+                Ok(InternalValue::from_components(
+                    "key",
+                    "value",
+                    sequence,
+                    ValueType::Value,
+                ))
+            });
+            let kept = CompactionStream::new(values, SeqNo::MAX)
+                .retain_versions(&retention)
+                .collect::<crate::Result<Vec<_>>>()?;
+            assert_eq!(
+                kept.iter().map(|entry| entry.key.seqno).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn retained_policy_stays_with_inputs() -> crate::Result<()> {
+        let retention = Arc::new(crate::Retention::default());
+        retention.replace([11..=11]);
+        let (entered, ready) = std::sync::mpsc::channel();
+        let (resume, proceed) = std::sync::mpsc::channel();
+        let mut first = true;
+        let values = [30, 20, 10].into_iter().map(move |sequence| {
+            if first {
+                first = false;
+                entered.send(()).expect("test channel");
+                proceed.recv().expect("test channel");
+            }
+            Ok(InternalValue::from_components(
+                "key",
+                "value",
+                sequence,
+                ValueType::Value,
+            ))
+        });
+        let owner = retention.clone();
+        let worker = std::thread::spawn(move || {
+            CompactionStream::new(values, SeqNo::MAX)
+                .retain_versions(&owner)
+                .collect::<crate::Result<Vec<_>>>()
+        });
+        ready.recv().expect("test channel");
+        retention.replace([21..=21]);
+        resume.send(()).expect("test channel");
+        let kept = worker.join().expect("test worker")?;
+        assert_eq!(
+            kept.iter().map(|entry| entry.key.seqno).collect::<Vec<_>>(),
+            [30, 10]
+        );
+        Ok(())
+    }
 
     macro_rules! stream {
         ($($key:expr, $sub_key:expr, $value_type:expr),* $(,)?) => {{

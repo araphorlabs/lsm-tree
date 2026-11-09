@@ -408,6 +408,9 @@ fn merge_tables(
     merge_iter = merge_iter
         .evict_tombstones(is_last_level)
         .zero_seqnos(false);
+    if let Some(retention) = &opts.config.retention {
+        merge_iter = merge_iter.retain_versions(retention);
+    }
 
     let blobs_folder = opts.config.path.join(BLOBS_FOLDER);
 
