@@ -126,6 +126,8 @@ mod path;
 pub mod range;
 mod retention;
 pub use retention::Retention;
+mod read_view;
+pub use read_view::{ReadView, Record, RecordGuard};
 
 #[doc(hidden)]
 pub mod table;

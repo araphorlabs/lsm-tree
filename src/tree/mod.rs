@@ -85,6 +85,14 @@ impl std::ops::Deref for Tree {
 }
 
 impl AbstractTree for Tree {
+    fn read_view(&self, cut: SeqNo) -> crate::ReadView {
+        crate::ReadView::new(
+            crate::AnyTree::Standard(self.clone()),
+            self.get_version_for_snapshot(cut),
+            cut,
+        )
+    }
+
     fn table_file_cache_size(&self) -> usize {
         self.config
             .descriptor_table
@@ -703,15 +711,24 @@ impl Tree {
         key: &[u8],
         seqno: SeqNo,
     ) -> crate::Result<Option<InternalValue>> {
+        Ok(Self::read_entry_from_version(super_version, key, seqno)?
+            .and_then(ignore_tombstone_value))
+    }
+
+    pub(crate) fn read_entry_from_version(
+        super_version: &SuperVersion,
+        key: &[u8],
+        seqno: SeqNo,
+    ) -> crate::Result<Option<InternalValue>> {
         if let Some(entry) = super_version.active_memtable.get(key, seqno) {
-            return Ok(ignore_tombstone_value(entry));
+            return Ok(Some(entry));
         }
 
         // Now look in sealed memtables
         if let Some(entry) =
             Self::get_internal_entry_from_sealed_memtables(super_version, key, seqno)
         {
-            return Ok(ignore_tombstone_value(entry));
+            return Ok(Some(entry));
         }
 
         // Now look in tables... this may involve disk I/O
@@ -733,7 +750,7 @@ impl Tree {
             .filter_map(|run| run.get_for_key(key))
         {
             if let Some(item) = table.get(key, seqno, key_hash)? {
-                return Ok(ignore_tombstone_value(item));
+                return Ok(Some(item));
             }
         }
 
@@ -774,7 +791,7 @@ impl Tree {
     ///
     /// Callers can use the flag to detect empty ranges and skip further work
     /// while still having access to the normalized bounds for non-empty cases.
-    fn range_bounds_to_owned_bounds<K: AsRef<[u8]>, R: RangeBounds<K>>(
+    pub(crate) fn range_bounds_to_owned_bounds<K: AsRef<[u8]>, R: RangeBounds<K>>(
         range: &R,
     ) -> (OwnedBounds, bool) {
         use Bound::{Excluded, Included, Unbounded};

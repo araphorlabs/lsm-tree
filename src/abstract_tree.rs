@@ -18,6 +18,10 @@ type FlushToTablesResult = (Vec<Table>, Option<Vec<BlobFile>>);
 /// Generic Tree API
 #[enum_dispatch::enum_dispatch]
 pub trait AbstractTree {
+    /// Pins one native structure at an exclusive value visibility cut.
+    /// The caller must protect the cut and admit only available history.
+    fn read_view(&self, cut: SeqNo) -> crate::ReadView;
+
     /// Debug method for tracing the MVCC history of a key.
     #[doc(hidden)]
     fn print_trace(&self, key: &[u8]) -> crate::Result<()>;

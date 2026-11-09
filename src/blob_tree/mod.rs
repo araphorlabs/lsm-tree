@@ -136,6 +136,16 @@ pub struct BlobTree {
 }
 
 impl BlobTree {
+    pub(crate) fn resolve_record(&self, version: &Version, entry: InternalValue) -> RangeItem {
+        resolve_value_handle(
+            self.id(),
+            self.blobs_folder.as_path(),
+            &self.index.config.cache,
+            version,
+            entry,
+        )
+    }
+
     pub(crate) fn open(config: Config) -> crate::Result<Self> {
         use crate::file::{fsync_directory, BLOBS_FOLDER};
 
@@ -166,6 +176,14 @@ impl BlobTree {
 }
 
 impl AbstractTree for BlobTree {
+    fn read_view(&self, cut: SeqNo) -> crate::ReadView {
+        crate::ReadView::new(
+            crate::AnyTree::Blob(self.clone()),
+            self.index.get_version_for_snapshot(cut),
+            cut,
+        )
+    }
+
     fn print_trace(&self, key: &[u8]) -> crate::Result<()> {
         self.index.print_trace(key)
     }
@@ -606,13 +624,7 @@ impl AbstractTree for BlobTree {
             return Ok(None);
         };
 
-        let (_, v) = resolve_value_handle(
-            self.id(),
-            self.blobs_folder.as_path(),
-            &self.index.config.cache,
-            &super_version.version,
-            item,
-        )?;
+        let (_, v) = self.resolve_record(&super_version.version, item)?;
 
         Ok(Some(v))
     }

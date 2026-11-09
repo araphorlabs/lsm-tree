@@ -101,6 +101,23 @@ impl TreeIter {
         range: R,
         seqno: SeqNo,
     ) -> Self {
+        Self::create_filtered(guard, range, seqno, false)
+    }
+
+    pub(crate) fn create_records<K: AsRef<[u8]>, R: RangeBounds<K>>(
+        guard: IterState,
+        range: R,
+        seqno: SeqNo,
+    ) -> Self {
+        Self::create_filtered(guard, range, seqno, true)
+    }
+
+    fn create_filtered<K: AsRef<[u8]>, R: RangeBounds<K>>(
+        guard: IterState,
+        range: R,
+        seqno: SeqNo,
+        deletions: bool,
+    ) -> Self {
         Self::new(guard, |lock| {
             let lo = match range.start_bound() {
                 // NOTE: See memtable.rs for range explanation
@@ -227,8 +244,8 @@ impl TreeIter {
             let merged = Merger::new(iters);
             let iter = MvccStream::new(merged);
 
-            Box::new(iter.filter(|x| match x {
-                Ok(value) => !value.key.is_tombstone(),
+            Box::new(iter.filter(move |x| match x {
+                Ok(value) => deletions || !value.key.is_tombstone(),
                 Err(_) => true,
             }))
         })
