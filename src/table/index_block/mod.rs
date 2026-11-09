@@ -30,14 +30,32 @@ pub struct IndexBlockParsedItem {
     pub seqno: SeqNo,
 }
 
+impl IndexBlockParsedItem {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "keep key bounds checks before block I/O"
+    )]
+    pub(crate) fn handle(&self, bytes: &[u8]) -> BlockHandle {
+        if let Some(prefix) = &self.prefix {
+            let _ = &bytes[prefix.0..prefix.1];
+        }
+        let _ = &bytes[self.end_key.0..self.end_key.1];
+        BlockHandle::new(self.offset, self.size)
+    }
+}
+
 impl ParsedItem<KeyedBlockHandle> for IndexBlockParsedItem {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "keep checked native index key ranges"
+    )]
     fn compare_key(&self, needle: &[u8], bytes: &[u8]) -> std::cmp::Ordering {
         if let Some(prefix) = &self.prefix {
-            let prefix = unsafe { bytes.get_unchecked(prefix.0..prefix.1) };
-            let rest_key = unsafe { bytes.get_unchecked(self.end_key.0..self.end_key.1) };
+            let prefix = &bytes[prefix.0..prefix.1];
+            let rest_key = &bytes[self.end_key.0..self.end_key.1];
             compare_prefixed_slice(prefix, rest_key, needle)
         } else {
-            let key = unsafe { bytes.get_unchecked(self.end_key.0..self.end_key.1) };
+            let key = &bytes[self.end_key.0..self.end_key.1];
             key.cmp(needle)
         }
     }
@@ -124,5 +142,53 @@ impl IndexBlock {
         }
 
         serializer.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn borrowed_handles_keep_bounds() {
+        let bytes: Slice = b"abcdef".into();
+        for (prefix, end_key, expected) in [
+            (None, SliceIndexes(1, 4), &b"bcd"[..]),
+            (Some(SliceIndexes(0, 2)), SliceIndexes(3, 6), &b"abdef"[..]),
+        ] {
+            let item = IndexBlockParsedItem {
+                offset: BlockOffset(17),
+                size: 4096,
+                prefix,
+                end_key,
+                seqno: 3,
+            };
+            let handle = item.handle(&bytes);
+            assert_eq!(*handle.offset(), 17);
+            assert_eq!(handle.size(), 4096);
+            assert_eq!(item.materialize(&bytes).end_key().as_ref(), expected);
+            for needle in [&b""[..], &b"ab"[..], expected, &b"xyz"[..], &b"\xff"[..]] {
+                assert_eq!(item.compare_key(needle, &bytes), expected.cmp(needle));
+            }
+        }
+        for (prefix, end_key) in [
+            (None, SliceIndexes(6, 5)),
+            (None, SliceIndexes(0, 7)),
+            (Some(SliceIndexes(3, 1)), SliceIndexes(0, 2)),
+            (Some(SliceIndexes(0, 7)), SliceIndexes(0, 2)),
+            (Some(SliceIndexes(0, 1)), SliceIndexes(5, 4)),
+            (Some(SliceIndexes(0, 1)), SliceIndexes(0, 7)),
+        ] {
+            let item = IndexBlockParsedItem {
+                offset: BlockOffset(17),
+                size: 4096,
+                prefix,
+                end_key,
+                seqno: 3,
+            };
+            assert!(std::panic::catch_unwind(|| item.materialize(&bytes)).is_err());
+            assert!(std::panic::catch_unwind(|| item.handle(&bytes)).is_err());
+            assert!(std::panic::catch_unwind(|| item.compare_key(b"key", &bytes)).is_err());
+        }
     }
 }
