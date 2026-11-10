@@ -11,6 +11,9 @@ pub enum Error {
     /// I/O error
     Io(std::io::Error),
 
+    /// The current manifest was replaced, but its durable sync failed.
+    PublicationUncertain(std::io::Error),
+
     /// Decompression failed
     Decompress(CompressionType),
 
@@ -51,7 +54,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(e) => Some(e),
+            Self::Io(e) | Self::PublicationUncertain(e) => Some(e),
             _ => None,
         }
     }

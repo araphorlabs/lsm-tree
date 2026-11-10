@@ -109,7 +109,7 @@ pub fn persist_temp_file(temp_file: tempfile::NamedTempFile, path: &Path) -> std
 }
 
 /// Atomically rewrites a file.
-pub fn rewrite_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+pub fn rewrite_atomic(path: &Path, content: &[u8]) -> crate::Result<()> {
     #[expect(
         clippy::expect_used,
         reason = "every file should have a parent directory"
@@ -125,15 +125,16 @@ pub fn rewrite_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
     // TODO: not sure why it fails on Windows...
     #[cfg(not(target_os = "windows"))]
     {
-        let file = std::fs::File::open(path)?;
-        file.sync_all()?;
+        let file = std::fs::File::open(path).map_err(crate::Error::PublicationUncertain)?;
+        file.sync_all()
+            .map_err(crate::Error::PublicationUncertain)?;
 
         #[expect(
             clippy::expect_used,
             reason = "files should always have a parent directory"
         )]
         let folder = path.parent().expect("should have parent folder");
-        fsync_directory(folder)?;
+        fsync_directory(folder).map_err(crate::Error::PublicationUncertain)?;
     }
 
     Ok(())
@@ -158,6 +159,20 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
     use test_log::test;
+
+    #[test]
+    fn failed_rewrite_keeps_target() -> crate::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("current");
+        std::fs::create_dir(&path)?;
+        std::fs::write(path.join("keep"), b"original")?;
+        assert!(matches!(
+            rewrite_atomic(&path, b"replacement"),
+            Err(crate::Error::Io(_))
+        ));
+        assert_eq!(std::fs::read(path.join("keep"))?, b"original");
+        Ok(())
+    }
 
     #[test]
     fn atomic_rewrite() -> crate::Result<()> {
