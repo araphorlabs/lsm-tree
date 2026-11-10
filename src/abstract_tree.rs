@@ -28,12 +28,29 @@ pub trait AbstractTree {
     /// # Errors
     /// Returns an error if the destination exists or a file operation fails.
     fn checkpoint(&self, destination: &std::path::Path) -> crate::Result<()> {
+        self.checkpoint_with(destination, &mut |_, _| Ok(()))
+    }
+
+    /// Calls admission before each destination entry is created.
+    /// The callback receives destination paths. A directory has no length.
+    /// An empty file has length zero. Other files have their exact output length.
+    /// The caller must flush all memtables and exclude writes during this operation.
+    ///
+    /// # Errors
+    /// Returns an error if admission or a file operation fails.
+    fn checkpoint_with(
+        &self,
+        destination: &std::path::Path,
+        admit: &mut dyn FnMut(&std::path::Path, Option<u64>) -> std::io::Result<()>,
+    ) -> crate::Result<()> {
         use crate::file::{fsync_directory, BLOBS_FOLDER, TABLES_FOLDER};
         use std::fs;
 
         let version = self.current_version();
+        admit(destination, None)?;
         fs::create_dir(destination)?;
         for folder in [TABLES_FOLDER, BLOBS_FOLDER] {
+            admit(&destination.join(folder), None)?;
             fs::create_dir(destination.join(folder))?;
         }
         for source in version
@@ -57,13 +74,14 @@ pub trait AbstractTree {
                     )
                 })?;
             let target = destination.join(folder).join(name);
+            admit(&target, Some(fs::metadata(source)?.len()))?;
             fs::copy(source, &target)?;
             fs::File::open(target)?.sync_all()?;
         }
         for folder in [TABLES_FOLDER, BLOBS_FOLDER] {
             fsync_directory(&destination.join(folder))?;
         }
-        crate::version::persist_version(destination, &version)?;
+        version.checkpoint(destination, admit)?;
         fsync_directory(destination)?;
         Ok(())
     }
