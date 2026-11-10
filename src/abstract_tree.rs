@@ -22,6 +22,52 @@ pub trait AbstractTree {
     /// The caller must protect the cut and admit only available history.
     fn read_view(&self, cut: SeqNo) -> crate::ReadView;
 
+    /// Copies one persisted structure into a new directory.
+    /// The caller must flush all memtables and exclude writes during this operation.
+    ///
+    /// # Errors
+    /// Returns an error if the destination exists or a file operation fails.
+    fn checkpoint(&self, destination: &std::path::Path) -> crate::Result<()> {
+        use crate::file::{fsync_directory, BLOBS_FOLDER, TABLES_FOLDER};
+        use std::fs;
+
+        let version = self.current_version();
+        fs::create_dir(destination)?;
+        for folder in [TABLES_FOLDER, BLOBS_FOLDER] {
+            fs::create_dir(destination.join(folder))?;
+        }
+        for source in version
+            .iter_tables()
+            .map(|table| table.path.as_path())
+            .chain(version.blob_files.iter().map(|blob| blob.path()))
+        {
+            let name = source.file_name().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "checkpoint file has no name",
+                )
+            })?;
+            let folder = source
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "checkpoint file has no folder",
+                    )
+                })?;
+            let target = destination.join(folder).join(name);
+            fs::copy(source, &target)?;
+            fs::File::open(target)?.sync_all()?;
+        }
+        for folder in [TABLES_FOLDER, BLOBS_FOLDER] {
+            fsync_directory(&destination.join(folder))?;
+        }
+        crate::version::persist_version(destination, &version)?;
+        fsync_directory(destination)?;
+        Ok(())
+    }
+
     /// Debug method for tracing the MVCC history of a key.
     #[doc(hidden)]
     fn print_trace(&self, key: &[u8]) -> crate::Result<()>;
